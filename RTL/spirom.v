@@ -27,8 +27,8 @@ module spirom(
     input [3:0] DS_n,
     input READ,
     input FC2,
-    output reg dtack = 0,
-    output reg spi_read = 0,
+    output dtack,
+    output spi_read,
     output reg [7:0] spi_dataout = 0,
     input [7:0] spi_datain,
     output reg SPI_CLK = 0,
@@ -48,7 +48,22 @@ module spirom(
     reg [5:0] cnt = 6'd40;
     reg close = 1'b1;
 
+    // A deselect between clocks must invalidate the old request before
+    // the next one can receive data or an acknowledgement.
+    wire selected = IORST_n && romcycle;
     reg romcycle_sync = 0;
+    reg ack = 0;
+    reg drive = 0;
+    assign dtack = romcycle_sync && ack;
+    assign spi_read = romcycle_sync && drive;
+
+    always @(negedge selected or posedge clk) begin
+        if (!selected)
+            romcycle_sync <= 0;
+        else
+            romcycle_sync <= 1;
+    end
+
     reg doe_sync = 0;
     reg DS_sync = 0;
 
@@ -66,11 +81,9 @@ module spirom(
 
     always @ (negedge IORST_n, negedge clk) begin
         if (!IORST_n) begin
-            romcycle_sync <= 0;
             doe_sync <= 0;
             DS_sync <= 0;
         end else begin
-            romcycle_sync <= romcycle;
             doe_sync <= DOE;
             DS_sync <= ~&DS_n;
         end
@@ -79,17 +92,27 @@ module spirom(
     always @ (negedge IORST_n, posedge clk) begin
         if (!IORST_n) begin
             cnt <= 6'd40;
-            spi_read <= 0;
-            dtack <= 0;
+            drive <= 0;
+            ack <= 0;
             SPI_CLK <= 0;
             SPI_CS_n <= 1;
             SPI_MOSI <= 0;
             close <= 1;
             spi_dataout <= 0;
             spi_state <= SPI_IDLE;
+        end else if (!romcycle_sync) begin
+            // Discard a partial frame. Only a completed HOLD port byte
+            // may leave chip select asserted between bus cycles.
+            if (spi_state != SPI_IDLE && !ack)
+                SPI_CS_n <= 1;
+            SPI_CLK <= 0;
+            SPI_MOSI <= 0;
+            drive <= 0;
+            ack <= 0;
+            spi_state <= SPI_IDLE;
         end else begin
-            spi_read <= 0;
-            dtack <= 0;
+            drive <= 0;
+            ack <= 0;
             SPI_CLK <= 0;
             case (spi_state)
             SPI_IDLE : begin
@@ -97,33 +120,31 @@ module spirom(
                 close <= 1;
                 cnt <= 8;
                 shiftreg <= spi_datain;
-                if (romcycle_sync) begin
-                    if (SPI_ROM) begin                      // $000000 - $7fffbf
-                        SPI_CS_n <= 1'b1;
-                        shiftreg <= 8'h03;
-                        cnt <= 40;
-                        if (READ) begin
-                            spi_state <= SPI_N;             // READ -> Start SPI read command
-                        end else begin
-                            spi_state <= SPI_DTACK;         // WRITE -> immediately end ZIII Cycle
-                        end
-                    end else if (SPI_PORT_READ_END) begin   // $7ffff0
+                if (SPI_ROM) begin                      // $000000 - $7fffbf
+                    SPI_CS_n <= 1'b1;
+                    shiftreg <= 8'h03;
+                    cnt <= 40;
+                    if (READ) begin
+                        spi_state <= SPI_N;             // READ -> Start SPI read command
+                    end else begin
+                        spi_state <= SPI_DTACK;         // WRITE -> immediately end ZIII Cycle
+                    end
+                end else if (SPI_PORT_READ_END) begin   // $7ffff0
+                    spi_state <= SPI_N;
+                end else if (SPI_PORT_READ_HOLD) begin  // $7fffe0
+                    close <= 0;
+                    spi_state <= SPI_N;
+                end else if (SPI_PORT_WRITE_END) begin  // $7fffd0
+                    if (doe_sync && DS_sync) begin      // wait for DOE and DS before start SPI cycle
                         spi_state <= SPI_N;
-                    end else if (SPI_PORT_READ_HOLD) begin  // $7fffe0
+                    end
+                end else if (SPI_PORT_WRITE_HOLD) begin // $7fffc0
+                    if (doe_sync && DS_sync) begin      // wait for DOE and DS before start SPI cycle
                         close <= 0;
                         spi_state <= SPI_N;
-                    end else if (SPI_PORT_WRITE_END) begin  // $7fffd0
-                        if (doe_sync && DS_sync) begin      // wait for DOE and DS before start SPI cycle
-                            spi_state <= SPI_N;
-                        end
-                    end else if (SPI_PORT_WRITE_HOLD) begin // $7fffc0
-                        if (doe_sync && DS_sync) begin      // wait for DOE and DS before start SPI cycle
-                            close <= 0;
-                            spi_state <= SPI_N;
-                        end
-                    end else begin
-                        spi_state <= SPI_DTACK;             // all other -> immediately end ZIII Cycle
                     end
+                end else begin
+                    spi_state <= SPI_DTACK;             // all other -> immediately end ZIII Cycle
                 end
             end
 
@@ -132,7 +153,7 @@ module spirom(
                 if (cnt == 0) begin
                     SPI_MOSI <= 0;
                     spi_dataout <= shiftreg;
-                    spi_read <= READ;
+                    drive <= READ;
                     spi_state <= SPI_DTACK;
                 end else begin
                     SPI_MOSI <= shiftreg[7];
@@ -155,15 +176,9 @@ module spirom(
 
             SPI_DTACK : begin
                 SPI_CS_n <= close;
-                if (!romcycle_sync) begin
-                    spi_read <= 0;
-                    dtack <= 0;
-                    spi_state <= SPI_IDLE;
-                end else begin
-                    spi_read <= READ;
-                    dtack <= 1;
-                    spi_state <= SPI_DTACK;
-                end
+                drive <= READ;
+                ack <= 1;
+                spi_state <= SPI_DTACK;
             end
             endcase
         end
