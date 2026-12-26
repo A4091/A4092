@@ -8,7 +8,8 @@ module tb_buffercontrol;
     wire BMASTER, DBOE_n, D2Z_n, Z2D_n, DBLT, FCS, ABOEL_n, ABOEH_n;
     wire [1:0] addrl, siz;
 
-    buffercontrol dut(.MASTER_n(MASTER_n),.Z_FCS_n(Z_FCS_n),.mybus(mybus),.slave(slave),
+    buffercontrol dut(.sclk(1'b0),.IORST_n(1'b1),.SCSI_STERM_n(1'b1),
+        .MASTER_n(MASTER_n),.Z_FCS_n(Z_FCS_n),.mybus(mybus),.slave(slave),
         .READ(READ),.DOE(DOE),.DTACK_n(DTACK_n),.dma_aboel(dma_aboel),.dma_aboeh(dma_aboeh),
         .DS_n(DS_n),.BMASTER(BMASTER),.DBOE_n(DBOE_n),.D2Z_n(D2Z_n),.Z2D_n(Z2D_n),
         .DBLT(DBLT),.FCS(FCS),.ABOEL_n(ABOEL_n),.ABOEH_n(ABOEH_n),.addrl(addrl),.siz(siz));

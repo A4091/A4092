@@ -4,6 +4,9 @@
  *
  **********************************************************************************/
 module buffercontrol (
+    input sclk,
+    input IORST_n,
+    input SCSI_STERM_n,
     input MASTER_n,
     input Z_FCS_n,
     input mybus,
@@ -48,13 +51,30 @@ module buffercontrol (
     assign ABOEL_n = !(slavecycle || (mastercycle && dma_aboel));
     assign ABOEH_n = !(slavecycle || (mastercycle && dma_aboeh));
 
+    // Capture the direction while /FCS is still active. Keep the '543
+    // closed and driving only the NCR side after the Zorro transfer,
+    // including when /BG has already been withdrawn. BCLK changes on
+    // rising sclk. The first falling sclk after /STERM releases gives
+    // 10 ns of nominal hold from falling BCLK (6 ns required).
+    reg hold_read = 0;
+    always @(negedge sclk or negedge IORST_n) begin
+        if (!IORST_n)
+            hold_read <= 0;
+        else if (SCSI_STERM_n)
+            hold_read <= 0;
+        else if (mastercycle && !slave && !Z_FCS_n && READ && DOE && !DTACK_n)
+            hold_read <= 1;
+    end
+    wire retained = hold_read && !MASTER_n;
+
     // This is the data output enable control.  When data buffers are
     // pointed toward the board, they can turn on early in the cycle.
     // This is a write for slave access, a read for DMA access.  When
     // the data buffers are pointed out toward the bus, the have to
     // wait until DOE to turn on; this is a slave read or DMA write.
     // When the board responds to itself, the buffers are left off.
-    assign DBOE_n = !(( slavecycle &&  slave && !Z_FCS_n && !READ) ||
+    assign DBOE_n = !(retained ||
+                      ( slavecycle &&  slave && !Z_FCS_n && !READ) ||
                       ( slavecycle &&  slave && !Z_FCS_n &&  READ && DOE) ||
                       (mastercycle && !slave && !Z_FCS_n &&  READ) ||
                       (mastercycle && !slave && !Z_FCS_n && !READ && DOE));
@@ -62,15 +82,19 @@ module buffercontrol (
     // The data buffer direction calculations are very simple.  The data to
     // Zorro III connection is made for slave reads or DMA writes.  The Zorro III
     // to data bus connection is made for slave writes or DMA reads.
-    assign D2Z_n = !(( slavecycle &&  slave && !Z_FCS_n &&  READ) ||
+    assign D2Z_n = retained ||
+                    !(( slavecycle &&  slave && !Z_FCS_n &&  READ) ||
                      (mastercycle && !slave && !Z_FCS_n && !READ));
-    assign Z2D_n = !(( slavecycle &&  slave && !Z_FCS_n && !READ) ||
+    assign Z2D_n = !(retained ||
+                     ( slavecycle &&  slave && !Z_FCS_n && !READ) ||
                      (mastercycle && !slave && !Z_FCS_n &&  READ));
 
     // For either kind of access, data is latched when DTACK_n is asserted and
     // we're in data time.  Data is held through the end of the cycle.
     always @(*) begin
-        if (Z_FCS_n) begin
+        if (retained) begin
+            DBLT = 1;
+        end else if (Z_FCS_n) begin
             DBLT = 0;
         end else if (((slavecycle && slave) || (mastercycle && !slave)) && DOE && !DTACK_n) begin
             DBLT = 1;

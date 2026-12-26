@@ -270,6 +270,9 @@ module A4092 (
 
     // Module Instantiations
     buffercontrol BUFFER_CONTROL (
+        .sclk (CLK_50M),
+        .IORST_n (IORST_n),
+        .SCSI_STERM_n (SCSI_STERM_n),
         .MASTER_n (MASTER_n),
        	.Z_FCS_n (Z_FCS_n),
         .mybus (mybus),
