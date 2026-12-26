@@ -9,6 +9,7 @@ module dmaarbiter (
     input clk,
     input IORST_n,
     input MASTER_n,
+    input SCSI_AS_n,
     input SBR_n,
     input SC0,
     input EBG_n,
@@ -29,12 +30,11 @@ module dmaarbiter (
 
     reg real_bg = 0;            // real Bus Grant
     reg fake_bg = 0;            // fake Bus Grant for SYM53C7x0 False Bus Request
-    reg rchng = 0;              // change of registration necessary (sync to 25MHz)
-    reg rchng7 = 0;             // rchng sync to 7MHz
-    reg reged = 0;              // the actual registration indicator (sync to 7MHz)
-    reg reged25 = 0;            // reged sync to 25MHz
-    reg ebr25_n = 1;            // EBR_n sync to 25MHz
-    reg quickint_cycle7 = 0;    // quickint cycle sync to 25MHz
+    reg [1:0] sc0_history = 0;
+    reg want_bus = 0;           // desired registration, 25 MHz
+    reg want_bus7 = 0;          // sampled at falling C7M
+    reg reged = 0;              // registration committed on rising C7M
+    reg quickint_cycle7 = 0;    // quick interrupt sampled on falling C7M
     reg [1:0] reregcnt = 0;     // Counter for recycle EBR_n
     reg int_sig = 0;            // fake interrupt from dmaarbiter, needed for Buster09 compatibility
 
@@ -54,9 +54,9 @@ module dmaarbiter (
         if (!IORST_n) begin
             real_bg <= 0;
         end else begin
-            if (SBR_n && !MASTER_n) begin
+            if (SBR_n) begin
                 real_bg <= 0;
-            end else if (!SBR_n && SC0 && MASTER_n && !EBG_n && reged && !rchng7) begin
+            end else if (!SBR_n && SC0 && MASTER_n && !EBG_n && reged && want_bus7) begin
                 real_bg <= 1;
             end
         end
@@ -76,20 +76,37 @@ module dmaarbiter (
         end
     end
 
-    // Sync Signals to 7MHz
+    // SC0 predicts /SBR by one or two clocks in snoop mode. Bound the
+    // prediction so a stuck SC0 cannot hold a grant without a cycle.
+    // An SC0-low request gets a local grant above. Wait for actual
+    // /AS before registering it, including builds with SC0 tied low.
+    // Keep registration between words while the NCR owns the bus.
+    always @(negedge IORST_n or posedge clk) begin
+        if (!IORST_n) begin
+            sc0_history <= 0;
+            want_bus <= 0;
+        end else begin
+            sc0_history <= {sc0_history[0], SC0};
+            want_bus <= (SC0 && (!sc0_history[1] || !SBR_n)) ||
+                        (!MASTER_n && (want_bus || !SCSI_AS_n));
+        end
+    end
+
+    // Cross a level. If the request vanishes before it is sampled
+    // there is no queued toggle to deliver later.
     always @(negedge IORST_n, negedge clk7m) begin
         if (!IORST_n) begin
-            rchng7 <= 0;
+            want_bus7 <= 0;
             quickint_cycle7 <= 0;
         end else begin
-            rchng7 <= rchng;                    // rchng is sync ti 25MHz -> sync to 7MHz
+            want_bus7 <= want_bus;
             quickint_cycle7 <= quickint_cycle;  // quickint_cycle ist async -> sync to 7MHz
         end
     end
 
     // The Zorro III bus request is driven out on C7M high, for one C7M cycle, to
     // register for bus mastership.  When done, the same sequence relinquishes
-    // registration.  The RCHNG signal indicated when a change is necessary.
+    // registration. Only change reged when actually emitting a pulse.
     // In Buster09 Mode DMA register is special, since Buster may lock up when
     // FCS goes low while register puls is active first generate a fake INT2
     // und delay the register pulse until Quick interrupt cycle runs so FCS
@@ -108,11 +125,11 @@ module dmaarbiter (
                 reregcnt <= reregcnt -1;
             end
 
-            if (rchng7 && EBR_n) begin
+            if ((want_bus7 != reged) && EBR_n) begin
                 if (reged ||!buster09 || (quickint_cycle7 && fakeint)) begin
                     if (reregcnt == 0) begin
                         EBR_n <= 0;
-                        reged <= !reged;
+                        reged <= want_bus7;
                         reregcnt <= recyclecnt;
                     end
                 end else begin
@@ -122,40 +139,12 @@ module dmaarbiter (
         end
     end
 
-    // Sync Signals to 25MHz
-    always @(negedge IORST_n, negedge clk) begin
-        if (!IORST_n) begin
-            reged25 <= 0;
-            ebr25_n <= 0;
-        end else begin
-            reged25 <= reged;
-            ebr25_n <= EBR_n;             // ebr_delay_n ist async -> sync to 25MHz
-        end
-    end
-
-    // generate regchange sync to 25MHz BCLK
-    // use SC0 as SNOOP bit to start Busrequest 2 BCLK early
-    // use SC0 also to hold Bus if FIFO ist not empty when SBR_n get inactive
-    always @(negedge IORST_n, posedge clk) begin
-        if (!IORST_n) begin
-            rchng <= 0;
-        end else begin
-            if (!ebr25_n) begin
-                rchng <= 0;
-            end else if (!reged25 && (!SBR_n || SC0)) begin
-                rchng <= 1;
-            end else if (reged25 && MASTER_n && SBR_n && !SC0) begin
-                rchng <= 1;
-            end
-        end
-    end
-
     always @(*) begin
         if (!IORST_n) begin
             mybus = 0;
-        end else if (reged && !EBG_n && !rchng) begin
+        end else if (reged && !EBG_n && want_bus && want_bus7) begin
             mybus = 1;
-		end else if (FCS_n && DTACK_n) begin
+        end else if (FCS_n && DTACK_n) begin
             mybus = 0;
         end
     end

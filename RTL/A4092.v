@@ -323,6 +323,7 @@ module A4092 (
         .IORST_n (IORST_n),
         .MASTER_n (MASTER_n),
         .SBR_n (SBR_n),
+        .SCSI_AS_n (SCSI_AS_n),
 `ifdef DISABLE_SC0
         .SC0 (1'b0),
 `else
