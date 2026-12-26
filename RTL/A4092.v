@@ -167,6 +167,7 @@ module A4092 (
     wire int_sig;                           // Interrupt to Zorro
     wire quickint_cycle;                    // ZIII Quick Int Cycle running
     wire quickint_slave;                    // quickint slave signal
+    wire quickint_vector;                   // controller selected our vector
     wire [7:0] intdata_out;                 // Interrupt Register out
     wire intvector_read;                    // intvector data enable
 
@@ -273,8 +274,8 @@ module A4092 (
         .MASTER_n (MASTER_n),
        	.Z_FCS_n (Z_FCS_n),
         .mybus (mybus),
-       	.slave (slave_sig),
-       	.READ (READ),
+        .slave (slave_sig || quickint_vector),
+        .READ (READ || quickint_vector),
         .DOE (DOE),
        	.DTACK_n (DTACK_n),
         .dma_aboel (dma_aboel),
@@ -438,6 +439,8 @@ module A4092 (
         .FCS_n (Z_FCS_n),
         .SLAVE_n (SLAVE_n),
         .quickint_cycle (quickint_cycle),
+        .MTCR_n (MTCR_n),
+        .vector_phase (quickint_vector),
         .slave (quickint_slave)
 	);
 

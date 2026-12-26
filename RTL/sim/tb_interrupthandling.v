@@ -4,13 +4,13 @@ module tb_interrupthandling;
 `include "check.vh"
     reg clk=0, intreg_cycle=0, IORST_n=0, DOE=0, DS0_n=1, READ=1, set_reset=0;
     reg [7:0] din=0;
-    reg SINT_n=1, FCS_n=1, SLAVE_n=1, quickint_cycle=0;
+    reg MTCR_n=1, SINT_n=1, FCS_n=1, SLAVE_n=1, quickint_cycle=0;
     wire [7:0] dout; wire vector_read, dtack, int_sig, slave;
 
     interrupthandling dut(.clk(clk),.intreg_cycle(intreg_cycle),.IORST_n(IORST_n),.DOE(DOE),
         .DS0_n(DS0_n),.READ(READ),.set_reset(set_reset),.din(din),.dout(dout),
         .vector_read(vector_read),.dtack(dtack),.SINT_n(SINT_n),.int_sig(int_sig),
-        .FCS_n(FCS_n),.SLAVE_n(SLAVE_n),.quickint_cycle(quickint_cycle),.slave(slave));
+        .FCS_n(FCS_n),.SLAVE_n(SLAVE_n),.quickint_cycle(quickint_cycle),.MTCR_n(MTCR_n),.slave(slave));
     always #10 clk=~clk;
 
     initial begin
@@ -39,9 +39,12 @@ module tb_interrupthandling;
         FCS_n=1; SINT_n=0; #2; chk(int_sig===1'b1, "armed: int_sig high");
         FCS_n=0;  // cycle running, int_sig holds
         // poll phase: quickint & !DOE & DS0_n -> slave asserts
-        @(negedge clk); quickint_cycle=1; DOE=0; DS0_n=1; SLAVE_n=1;
+        @(negedge clk); quickint_cycle=1; MTCR_n=0; DOE=0; DS0_n=1; SLAVE_n=1;
         @(posedge clk); #1; chk(slave===1'b1, "quick-int poll phase asserts slave");
-        // vector phase: quickint & DOE & !DS0_n & !SLAVE_n -> vector_read
+        quickint_cycle=0; MTCR_n=1;
+        #4 chk(!slave, "release poll response on /MTCR rising");
+        #6 MTCR_n=0;
+        // Controller selects this card without repeating the address.
         @(negedge clk); DOE=1; DS0_n=0; SLAVE_n=0;
         @(posedge clk); #1; chk(vector_read===1'b1, "quick-int vector phase drives vector_read");
         @(negedge clk); quickint_cycle=0; DOE=0; DS0_n=1; SLAVE_n=1; FCS_n=1; SINT_n=1;

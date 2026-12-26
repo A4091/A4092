@@ -28,24 +28,49 @@ module interrupthandling(
     input set_reset,
     input [7:0] din,
     output reg [7:0] dout = 8'd24,  // Spurious interrupt Vector
-    output reg vector_read = 0,
-    output reg dtack = 0,
+    output vector_read,
+    output dtack,
     input SINT_n,                   // real interrupt from NCR
     output reg int_sig = 0,         // interrupt out tu ZIII Bus
     input FCS_n,
     input SLAVE_n,
     input quickint_cycle,
-    output reg slave = 0
+    input MTCR_n,
+    output vector_phase,
+    output slave
 );
 
     reg vector_assigned = 0;
-    wire real_quickint_cycle;
+    reg polled = 0;
+    reg poll_done = 0;
+    reg drive = 0;
+    reg ack = 0;
+    wire active = IORST_n && !FCS_n;
 
-    assign real_quickint_cycle = quickint_cycle && vector_assigned && int_sig;
+    // The controller supplies an address only during the poll. Remember
+    // our response until /FCS ends even if the address pins change.
+    always @(*) begin
+        if (!active)
+            polled = 0;
+        else if (!poll_done && quickint_cycle && vector_assigned &&
+                 int_sig && !DOE && DS0_n)
+            polled = 1;
+    end
 
-    assign poll_phase = real_quickint_cycle && !DOE && DS0_n;
-    assign vector_phase = real_quickint_cycle && DOE && !DS0_n && !SLAVE_n;
+    // /MTCR can be high for only 10 ns between phases. Release /SLAVE
+    // directly and never treat our own poll response as a selection.
+    always @(posedge MTCR_n or negedge active) begin
+        if (!active)
+            poll_done <= 0;
+        else
+            poll_done <= 1;
+    end
 
+    assign slave = polled && !poll_done && !MTCR_n;
+    assign vector_phase = polled && poll_done && !MTCR_n &&
+                          DOE && !DS0_n && !SLAVE_n;
+    assign vector_read = drive && (intreg_cycle || vector_phase);
+    assign dtack = ack && (intreg_cycle || vector_phase);
 
     // interrupt signal to ZIII Bus, can only change if FCS_n is inactive
     always @(*) begin
@@ -56,33 +81,20 @@ module interrupthandling(
         end
     end
 
-    // generate dtack and slave signal
-    always @(negedge IORST_n, posedge clk) begin
+    // Give read data a full clock to reach the bus before /DTACK.
+    always @(negedge IORST_n or posedge clk) begin
         if (!IORST_n) begin
-            dout <= 8'd24;          // Spurious interrupt Vector
+            dout <= 8'd24;
             vector_assigned <= 0;
-            slave <= 0;
-            dtack <= 0;
-            vector_read <= 0;
+            ack <= 0;
+            drive <= 0;
         end else begin
-            slave <= 0;
-            dtack <= 0;
-            vector_read <= 0;
-
-            if (vector_read) begin
-                dtack <= 1;
-            end
-
-            if (intreg_cycle && DOE && READ) begin
-                vector_read <= 1;
-            end else if (intreg_cycle && DOE && !DS0_n) begin
+            drive <= (intreg_cycle && DOE && READ) || vector_phase;
+            ack <= vector_read;
+            if (intreg_cycle && DOE && !READ && !DS0_n) begin
                 dout <= din;
                 vector_assigned <= set_reset;
-                dtack <= 1;
-            end else if (poll_phase) begin
-                slave <= 1;
-            end else if (vector_phase) begin
-                vector_read <= 1;
+                ack <= 1;
             end
         end
     end
