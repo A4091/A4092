@@ -40,6 +40,11 @@ module tb_a4092_zorro3;
     assign DS_n_net    = m_drive_bus ? m_ds_n  : 4'bz;
     assign D           = m_d_drive  ? m_d      : 32'bz;
 
+    reg polling=0, select_card=0, mtcr=0;
+    assign SLAVE_n = select_card ? 1'b0 : 1'bz;
+    assign MTCR_n = mtcr ? 1'b0 : 1'bz;
+    wire [7:0] vector_bus = (!D2Z_n && !DBOE_n) ? D[7:0] : 8'bz;
+
     // SCSI chip (model) drivers
     reg        scsi_d_drive = 0; reg [31:0] scsi_d = 0;
     reg        SLACK_n = 1, SINT_n = 1, SBR_n = 1, MASTER_n = 1;
@@ -101,12 +106,12 @@ module tb_a4092_zorro3;
     // inside an active /FCS window, so harmless sub-cycle glitches (with /FCS
     // negated) are ignored -- only true bus-cycle behavior is checked.
     always @(negedge SLAVE_n) begin : R1
-        #4; if (SLAVE_n===1'b0 && Z_FCS_n_net===1'b0 && !should_respond) begin
+        #4; if (SLAVE_n===1'b0 && Z_FCS_n_net===1'b0 && !polling && !should_respond) begin
             $display("  [SPEC-VIOLATION R1] /SLAVE asserted when not addressed/validFC: A=%h FC=%b",
                      {A,2'b0}, FC); mon_err=mon_err+1; end
     end
     always @(negedge SLAVE_n) begin : R2
-        #4; if (SLAVE_n===1'b0 && Z_FCS_n_net===1'b0 && CINH_n!==1'b0) begin
+        #4; if (SLAVE_n===1'b0 && Z_FCS_n_net===1'b0 && !polling && CINH_n!==1'b0) begin
             $display("  [SPEC-VIOLATION R2] /SLAVE low (active cycle) but /CINH not asserted");
             mon_err=mon_err+1; end
     end
@@ -156,6 +161,34 @@ module tb_a4092_zorro3;
     endtask
 
     //==========================================================================
+    // Quick interrupt poll and controller selection (Zorro III 3.5).
+    task interrupt_cycle(input eligible, input selected);
+        begin
+            polling=1; FC=7; Z_LOCK=0; READ=1;
+            A=32'h000f0004 >> 2; m_drive_bus=1;
+            #30 mtcr=1; m_fcs_n=0;
+            #25 chk(SLAVE_n===!eligible, "INT2 poll response");
+            chk(vector_bus===8'bz && DTACK_n===1 && CINH_n===1'bz,
+                "poll keeps data, acknowledgement and cache inhibit off");
+            #15 mtcr=0; A=0;
+            #5 chk(SLAVE_n===1, "release /SLAVE for controller");
+            #5 select_card=selected; mtcr=1; m_doe=1;
+            #12 m_ds_n=4'b1110;
+            #60;
+            if (selected && eligible) begin
+                chk(DTACK_n===0 && vector_bus===8'h45 && Z2D_n===1,
+                    "selected card supplies vector at connector");
+            end else begin
+                chk(DTACK_n===1 && vector_bus===8'bz,
+                    "unselected or unarmed card stays silent");
+            end
+            m_fcs_n=1; select_card=0; mtcr=0; m_doe=0; m_ds_n=15;
+            m_drive_bus=0; Z_LOCK=1; polling=0;
+            #10 chk(DTACK_n===1 && vector_bus===8'bz, "release vector bus");
+            #60;
+        end
+    endtask
+
     // TEST SEQUENCE
     //==========================================================================
     reg [3:0] t0,n0,n1,n2,n3;
@@ -202,6 +235,14 @@ module tb_a4092_zorro3;
         repeat(6) @(negedge CLK_50M); #2;
         chk(SLAVE_n===1'b1, "unmapped address: card does NOT assert /SLAVE");
         m_fcs_n=1; m_doe=0; m_ds_n=4'b1111; m_drive_bus=0; repeat(3) @(negedge CLK_50M);
+
+        SINT_n=0;
+        interrupt_cycle(0, 0);
+        z3_write(32'h40880003 >> 2, 3'b010, 4'b1110, 32'h45);
+        interrupt_cycle(1, 1);
+        interrupt_cycle(1, 0);
+        SINT_n=1;
+        interrupt_cycle(0, 1);
 
         $display("=== SPEC MONITOR: %0d violation(s) ===", mon_err);
         if (mon_err) errors = errors + mon_err;
