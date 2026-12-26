@@ -41,9 +41,21 @@ module dmamaster(
 
     wire busfree;
     wire cycz3;
+    reg end_dma = 0;
 
     assign busfree = Z_FCS_n && DTACK_n && SLAVE_n && &ds_n;
-    assign cycz3 = SCSI_STERM_n && mybus && !SCSI_AS_n && IORST_n; //use SCSI_STERM_n to wait until actual cycle ends...
+    // Reflect /DTACK to the NCR on falling BCLK as before. Wait for
+    // the rising edge that samples /STERM before releasing /FCS, DOE
+    // and /DS. This gives TOFF at least half a BCLK in normal cycles,
+    // even when /DTACK arrives just before the falling edge.
+    always @(posedge bclk or negedge IORST_n) begin
+        if (!IORST_n)
+            end_dma <= 0;
+        else
+            end_dma <= !SCSI_STERM_n;
+    end
+
+    assign cycz3 = !end_dma && mybus && !SCSI_AS_n && IORST_n;
 
      // always drive dma_aboel when ZIII Master
     assign dma_aboel = mybus;

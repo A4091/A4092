@@ -47,7 +47,12 @@ module tb_a4092_dma;
 
     // ---- target memory drivers ----
     reg  mem_d_drive = 0; reg [31:0] mem_d = 0; reg mem_dtack_n = 1;
-    assign D       = mem_d_drive ? mem_d : 32'bz;
+    // U2/U3, B to A. Memory is on Zorro, D is at the NCR.
+    wire [31:0] zdata = mem_d_drive ? mem_d : 32'bz;
+    reg [31:0] captured;
+    always @(*) if (!Z2D_n && !DBLT) captured = zdata;
+    assign D = (!Z2D_n && !DBOE_n) ? captured : 32'bz;
+    assign zdata = (!D2Z_n && !DBOE_n) ? D : 32'bz;
     assign DTACK_n = mem_dtack_n ? 1'bz : 1'b0;
 
     A4092 dut(
@@ -78,7 +83,8 @@ module tb_a4092_dma;
     //--------------------------------------------------------------------------
     reg registered = 0;
     always @(negedge BRn) registered <= ~registered;
-    always @(*) BGn = registered ? 1'b0 : 1'b1;
+    reg withdraw=0;
+    always @(*) BGn = registered && !withdraw ? 1'b0 : 1'b1;
 
     //--------------------------------------------------------------------------
     // (b) Target memory: answer the card's master cycle with data + /DTACK.
@@ -90,22 +96,43 @@ module tb_a4092_dma;
         if (data_phase && READ) begin mem_d_drive = 1; mem_d = memval(A); end
         else mem_d_drive = 0;
     end
-    always @(posedge data_phase) mem_dtack_n <= #50 1'b0;   // memory access time
+    integer latency=50;
+    always @(posedge data_phase) mem_dtack_n <= #(latency) 1'b0;
     always @(negedge card_cycle_active) mem_dtack_n <= 1'b1;
 
-    // external data-buffer latch, controlled by the CPLD's DBLT (transparent latch).
-    // Read data is captured here when DBLT is high and held through cycle teardown,
-    // exactly as the on-board '16543 latches do -- this also verifies DBLT itself.
-    reg [31:0] dbuf = 0;
-    always @(*) if (DBLT===1'b1) dbuf = D;
     // memory captures write data during the master write data phase
     reg [31:0] mem_captured = 0;
-    always @(*) if (data_phase && !READ) mem_captured = D;
+    always @(*) if (data_phase && !READ) mem_captured = zdata;
 
     //==========================================================================
     // SPEC MONITOR (master side)
     //==========================================================================
     integer mon_err = 0;
+    time ack_time;
+    always @(negedge DTACK_n) ack_time=$time;
+    always @(posedge Z_FCS_n_net) if (IORST_n && !MASTER_n) begin
+        if ($time-ack_time < 10)
+            $fatal(1, "TOFF below 10 ns");
+    end
+
+    // /STERM is sampled high-clock. Check data at the NCR pins
+    // around the following falling edge (4 ns setup, 6 ns hold).
+    task sample_word(output [31:0] word);
+        begin
+            @(posedge CLK);
+            if (SCSI_STERM_n !== 0) $fatal(1, "missing /STERM at BCLK rise");
+            #16 word=D;
+            if (word !== memval(A) || D2Z_n !== 1)
+                $fatal(1, "NCR read setup: got %h, expected %h", word, memval(A));
+            @(negedge CLK);
+            #6;
+            if (D !== word || D2Z_n !== 1)
+                $fatal(1, "NCR read hold: got %h, expected %h", D, word);
+            #7;
+            if (D !== 32'bz) $fatal(1, "NCR data still driven at turnaround");
+        end
+    endtask
+
     // MM1: card must not drive /FCS low until it has the grant (/BGn asserted)
     always @(negedge Z_FCS_n_net) begin
         #1; if (BGn!==1'b0) begin
@@ -140,9 +167,13 @@ module tb_a4092_dma;
             // wait for the CPLD to terminate the chip cycle (STERM <- memory DTACK)
             t=0; while (SCSI_STERM_n!==1'b0 && t<TO) begin #10; t=t+10; end
             if (SCSI_STERM_n!==1'b0) begin $display("  [TIMEOUT] no STERM to chip"); errors=errors+1; end
-            // finish
-            @(negedge CLK_50M); chip_as_n=1; chip_drive_as=0; chip_d_drive=0; MASTER_n=1;
-            if (do_read) rdata = dbuf;    // data latched by DBLT during the cycle
+            if (do_read)
+                sample_word(rdata);
+            else begin
+                @(posedge CLK); @(negedge CLK); #7;
+                if (!DBOE_n || !Z2D_n) $fatal(1, "held DMA write");
+            end
+            chip_as_n=1; chip_drive_as=0; chip_d_drive=0; MASTER_n=1;
             // unregister
             @(posedge C7M); SBR_n=1; SC0=0;
             repeat(6) @(posedge CLK_50M);
@@ -150,9 +181,9 @@ module tb_a4092_dma;
     endtask
 
     // Burst: keep SBR asserted and run N transfers within one bus ownership.
-    // This exercises the SC0 "hold the bus while FIFO not empty" path (the only
-    // place A4092 (real SC0) and A4770 (SC0 forced 0) should differ).
+    // Vary /DTACK phase and withdraw the grant during the last word.
     task dma_burst(input [31:2] base, input integer n);
+        reg [31:0] word;
         integer i, t, done; begin
             done=0;
             @(posedge C7M); SBR_n=0; SC0=1;
@@ -160,10 +191,15 @@ module tb_a4092_dma;
             if (SBG_n!==1'b0) begin $display("  burst: no grant"); errors=errors+1; disable dma_burst; end
             @(negedge CLK_50M); MASTER_n=0; READ=1; chip_drive_as=1;
             for (i=0;i<n;i=i+1) begin
-                @(negedge CLK_50M); A=base+i; chip_al=(base+i)&2'b11; chip_siz=2'b00; chip_as_n=0;
+                latency=41+i;
+                @(negedge CLK_50M); A=base+i; chip_al=0; chip_siz=0; chip_as_n=0;
+                if (i==n-1) begin
+                    wait(data_phase); #5 withdraw=1;
+                end
                 t=0; while (SCSI_STERM_n!==1'b0 && t<TO) begin #10; t=t+10; end
                 if (SCSI_STERM_n===1'b0) done=done+1; else $display("  burst xfer %0d: NO STERM", i);
-                @(negedge CLK_50M); chip_as_n=1;
+                sample_word(word);
+                chip_as_n=1;
                 t=0; while (SCSI_STERM_n!==1'b1 && t<1000) begin #10; t=t+10; end
             end
             chip_drive_as=0; MASTER_n=1;
@@ -192,8 +228,8 @@ module tb_a4092_dma;
         dma_xfer(30'h0000_3000, 1'b1, 32'h0, rd);
         chk(rd===memval(30'h0000_3000), "DMA read #2: re-arbitrated and transferred");
 
-        $display("=== DMA BURST (4 longwords, one bus ownership) ===");
-        dma_burst(30'h0000_4000, 4);
+        $display("=== DMA BURST (40 longwords, one bus ownership) ===");
+        dma_burst(30'h0000_4000, 40);
 
         $display("=== SPEC MONITOR: %0d violation(s) ===", mon_err);
         if (mon_err) errors = errors + mon_err;
