@@ -19,10 +19,34 @@ module tb_autoconfig;
         .BERR_n(BERR_n),.SENSEZ3(SENSEZ3),.CFGIN_n(CFGIN_n),.cfgout(cfgout),
         .config_cycle(config_cycle),.dtack(dtack),.card_cycle(card_cycle),
         .mfg_id(MFG),.prod_id(PROD),.serial(SER),.romvec(RV));
-    always #10 clk=~clk;
+    always #20 clk=~clk;   // 25 MHz
 
     // select autoconfig register 'sig' (byte offset) via the addrl mapping
     task sel(input [7:0] s); begin addrl = {s[1], s[7:2]}; end endtask
+
+    // Exercise every whole-ns /FCS phase, including just after CLK.
+    // Change the address after THAF so a live decode also fails.
+    task sweep(input [7:0] address, input [1:0] expected);
+        integer phase;
+        begin
+            for (phase=0;phase<40;phase=phase+1) begin
+                addrh=address;
+                @(posedge clk); #(40+phase);
+                Z_FCS_n=0;
+                #12 addrh=~address;
+                #13;
+                if ({config_cycle,card_cycle} !== expected)
+                    $fatal(1, "TSLV miss at phase %0d, address %h", phase, address);
+                #30;
+                if ({config_cycle,card_cycle} !== expected)
+                    $fatal(1, "selection changed during access");
+                Z_FCS_n=1; #2;
+                if (config_cycle || card_cycle)
+                    $fatal(1, "selection held after /FCS");
+            end
+            addrh=address;
+        end
+    endtask
 
     initial begin
         repeat(2) @(posedge clk); IORST_n=1; @(posedge clk);
@@ -38,6 +62,9 @@ module tb_autoconfig;
 
         // ---- enter config space ----
         CFGIN_n=0; SENSEZ3=1; BERR_n=1; FC=2'b10; addrh=8'hFF; sel(8'h00);
+        sweep(8'hff, 2'b10);
+        sweep(8'hfe, 2'b00);
+        addrh=8'hff; #40;
         @(negedge clk); Z_FCS_n=0;
         @(posedge clk); #1; chk(config_cycle===1'b1, "addrh=0xFF -> config_cycle");
         chk(card_cycle===1'b0, "not yet a card cycle");
@@ -51,12 +78,22 @@ module tb_autoconfig;
         chk(cfgout===1'b1, "cfgout asserts after configuration");
 
         // ---- now a normal access at the assigned base 0x40 ----
-        @(negedge clk); addrh=8'h40; CFGIN_n=0; Z_FCS_n=0;
+        @(negedge clk); addrh=8'h40; CFGIN_n=0; #16 Z_FCS_n=0;
         @(posedge clk); #1; chk(card_cycle===1'b1, "access at assigned base -> card_cycle");
         chk(config_cycle===1'b0, "no longer config_cycle once configured");
         @(negedge clk); Z_FCS_n=1;
         repeat(2) @(posedge clk);
 
+        sweep(8'h40, 2'b01);
+        sweep(8'hff, 2'b00);
+        addrh=8'h40; #20;
+        Z_FCS_n=0; #5; BERR_n=0; #5; BERR_n=1; #50;
+        chk(!card_cycle && !config_cycle, "bus error ends selection until next cycle");
+        Z_FCS_n=1;
+        FC=2'b11;
+        sweep(8'h40, 2'b00);
+        FC=2'b10; CFGIN_n=1;
+        sweep(8'h40, 2'b00);
         summary("tb_autoconfig");
         $finish;
     end

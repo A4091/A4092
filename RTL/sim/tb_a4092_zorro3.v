@@ -126,8 +126,9 @@ module tb_a4092_zorro3;
 
     task z3_read(input [31:2] addr, input [2:0] fc, input [3:0] dsn, output [31:0] rdata);
         integer t; begin
-            @(negedge CLK_50M); A=addr; FC=fc; READ=1; m_drive_bus=1; m_fcs_n=0; m_ds_n=4'b1111; m_doe=0;
-            @(negedge CLK_50M); m_doe=1; m_ds_n=dsn;
+            @(negedge CLK_50M); A=addr; FC=fc; READ=1; m_drive_bus=1; #20 m_fcs_n=0; m_ds_n=4'b1111; m_doe=0;
+            #25 chk(SLAVE_n===0, "TSLV: card selected within 25 ns");
+            #15 m_doe=1; #15 m_ds_n=dsn;
             t=0; while (DTACK_n!==1'b0 && t<TO) begin #10; t=t+10; end
             #2; rdata = D;
             if (DTACK_n!==1'b0) begin $display("  [TIMEOUT] read @%h", {addr,2'b0}); errors=errors+1; end
@@ -138,8 +139,9 @@ module tb_a4092_zorro3;
 
     task z3_write(input [31:2] addr, input [2:0] fc, input [3:0] dsn, input [31:0] wdata);
         integer t; begin
-            @(negedge CLK_50M); A=addr; FC=fc; READ=0; m_drive_bus=1; m_fcs_n=0; m_ds_n=4'b1111;
-            @(negedge CLK_50M); m_doe=1; m_d_drive=1; m_d=wdata; m_ds_n=dsn;
+            @(negedge CLK_50M); A=addr; FC=fc; READ=0; m_drive_bus=1; #20 m_fcs_n=0; m_ds_n=4'b1111;
+            #25 chk(SLAVE_n===0, "TSLV: card selected within 25 ns");
+            #15 m_doe=1; m_d_drive=1; m_d=wdata; #15 m_ds_n=dsn;
             t=0; while (DTACK_n!==1'b0 && t<TO) begin #10; t=t+10; end
             if (DTACK_n!==1'b0) begin $display("  [TIMEOUT] write @%h", {addr,2'b0}); errors=errors+1; end
             @(negedge CLK_50M); m_fcs_n=1; m_doe=0; m_d_drive=0; m_ds_n=4'b1111; m_drive_bus=0;
@@ -190,15 +192,15 @@ module tb_a4092_zorro3;
         chk(1'b1, "SCSI register write completes (DTACK seen)");
 
         $display("=== NEGATIVE: CPU space (FC=7) at our address ===");
-        @(negedge CLK_50M); A={8'h40,22'h0}; FC=3'b111; m_drive_bus=1; m_fcs_n=0; READ=1;
-        @(negedge CLK_50M); m_doe=1; m_ds_n=4'b0000;
+        @(negedge CLK_50M); A={8'h40,22'h0}; FC=3'b111; m_drive_bus=1; #20 m_fcs_n=0; READ=1;
+        #40 m_doe=1; #15 m_ds_n=4'b0000;
         repeat(6) @(negedge CLK_50M); #2;
         chk(SLAVE_n===1'b1, "CPU-space access: card does NOT assert /SLAVE (Table 4-1)");
         m_fcs_n=1; m_doe=0; m_ds_n=4'b1111; m_drive_bus=0; repeat(3) @(negedge CLK_50M);
 
         $display("=== NEGATIVE: out-of-range address ===");
-        @(negedge CLK_50M); A={8'h70,22'h0}; FC=3'b010; m_drive_bus=1; m_fcs_n=0;
-        @(negedge CLK_50M); m_doe=1; m_ds_n=4'b0000;
+        @(negedge CLK_50M); A={8'h70,22'h0}; FC=3'b010; m_drive_bus=1; #20 m_fcs_n=0;
+        #40 m_doe=1; #15 m_ds_n=4'b0000;
         repeat(6) @(negedge CLK_50M); #2;
         chk(SLAVE_n===1'b1, "unmapped address: card does NOT assert /SLAVE");
         m_fcs_n=1; m_doe=0; m_ds_n=4'b1111; m_drive_bus=0; repeat(3) @(negedge CLK_50M);
