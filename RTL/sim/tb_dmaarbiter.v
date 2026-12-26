@@ -4,17 +4,21 @@ module tb_dmaarbiter;
 `include "check.vh"
     reg clk7m=0, clk=0, IORST_n=0, MASTER_n=1, SBR_n=1, SC0=0;
     reg EBG_n=1, FCS_n=1, DTACK_n=1, buster09=0, quickint_cycle=0;
+    reg as_n=1;
+    integer pulses=0;
     wire mybus, SBG_n, EBR_n, fakeint;
 
+    always @(negedge EBR_n) pulses=pulses+1;
+
     dmaarbiter dut(.clk7m(clk7m),.clk(clk),.IORST_n(IORST_n),.MASTER_n(MASTER_n),.SBR_n(SBR_n),
-        .SC0(SC0),.EBG_n(EBG_n),.FCS_n(FCS_n),.DTACK_n(DTACK_n),.mybus(mybus),.SBG_n(SBG_n),
+        .SCSI_AS_n(as_n),.SC0(SC0),.EBG_n(EBG_n),.FCS_n(FCS_n),.DTACK_n(DTACK_n),.mybus(mybus),.SBG_n(SBG_n),
         .EBR_n(EBR_n),.buster09(buster09),.quickint_cycle(quickint_cycle),.fakeint(fakeint));
 
     always #20  clk   = ~clk;     // 25 MHz
     always #70  clk7m = ~clk7m;   // ~7 MHz
 
     task do_reset; begin
-        IORST_n=0; SBR_n=1; SC0=0; EBG_n=1; MASTER_n=1; DTACK_n=1; FCS_n=1;
+        IORST_n=0; pulses=0; as_n=1; buster09=0; quickint_cycle=0; SBR_n=1; SC0=0; EBG_n=1; MASTER_n=1; DTACK_n=1; FCS_n=1;
         repeat(3) @(posedge clk); IORST_n=1; @(posedge clk);
     end endtask
 
@@ -32,6 +36,56 @@ module tb_dmaarbiter;
         chk(dut.real_bg===1'b0, "SC0=0: real_bg NEVER asserts (proper path disabled)");
         SBR_n=1; repeat(2) @(posedge clk); #1;
         chk(dut.fake_bg===1'b0, "SC0=0: fake_bg releases when SBR_n high");
+
+        repeat(8) @(posedge clk7m);
+        chk(pulses==0, "local false request never registers on Zorro");
+
+        // Even a transient local master can cancel without issuing /AS.
+        do_reset;
+        #5 SBR_n=0;
+        wait(!SBG_n); #20 MASTER_n=0; SBR_n=1;
+        #40 MASTER_n=1;
+        repeat(8) @(posedge clk7m);
+        chk(pulses==0, "no registration for transient master without /AS");
+
+        // A real transfer with SC0 tied low must still make progress.
+        #5 SBR_n=0;
+        wait(!SBG_n); #20 MASTER_n=0; SBR_n=1;
+        #40 as_n=0;
+        wait(!EBR_n); #50 EBG_n=0;
+        wait(mybus); #10 FCS_n=0;
+        #40 EBG_n=1; #50;
+        chk(mybus, "finish active cycle on grant withdrawal");
+        FCS_n=1; as_n=1; #100;
+        chk(!mybus && pulses==1, "stay registered between grants");
+        as_n=0; EBG_n=0; #50;
+        chk(mybus, "resume without a second registration");
+        as_n=1; MASTER_n=1;
+        repeat(8) @(posedge clk7m);
+        chk(pulses==2 && !dut.reged, "one unregister after local ownership");
+
+        // Delayed /SBR after a stale prediction must still get a grant.
+        do_reset;
+        #5 SC0=1;
+        #12000;
+        chk(!dut.reged && !mybus && pulses%2==0, "expire unused SC0 prediction");
+        SBR_n=0;
+        wait(!EBR_n); #40 EBG_n=0;
+        wait(!SBG_n && mybus);
+
+        // A withdrawn request must not leave a registration pending
+        // behind the Buster 9 fake interrupt handshake.
+        do_reset;
+        #5 buster09=1; SC0=1; SBR_n=0;
+        wait(fakeint); #20 SC0=0; SBR_n=1;
+        repeat(3) @(posedge clk7m);
+        quickint_cycle=1;
+        repeat(3) @(posedge clk7m);
+        chk(!fakeint && pulses==0, "cancel deferred Buster 9 registration");
+        quickint_cycle=0; SC0=1; SBR_n=0;
+        wait(fakeint); #20 quickint_cycle=1;
+        wait(!EBR_n); #1;
+        chk(pulses==1, "Buster 9 can register a fresh request");
 
         // =========================================================
         // CASE B: real bus request path (SC0 = 1), bus granted (EBG_n=0)
