@@ -69,22 +69,28 @@ Defined at the top of `A4092.v`:
 |---|---|---|
 | `USE_SPIROM` | Defined | Use SPI flash for boot ROM. Undefine for parallel flash. |
 | `USE_DIP_SWITCH` | Undefined | Use a physical DIP switch for SCSI ID instead of the virtual `sidregister`. |
-| `A22_21_MISSING` | Defined | Address lines A22/A21 are not routed to the CPLD; synthesizes workaround logic. |
-| `53C770` | Undefined | When defined, BCLK is an external input from a 53C770. Otherwise the CPLD generates 25 MHz by dividing the 50 MHz oscillator. |
+| `A4092_STYLE_SPI` | Defined for A4770 | Use the A4092 SPI address mapping on A4770. |
+| `DISABLE_SC0` | Undefined | Tie the arbiter snoop input low. The A4770 variant explicitly enables SC0. |
 
 ## Autoconfig Identity
 
 | Field | Value |
 |---|---|
-| Manufacturer ID | 514 (Commodore) |
-| Product ID | 84 |
-| Serial | 14 |
+| Manufacturer ID | $C0DE (SCSI.ME) |
+| Product ID | 1 (A4092) or 2 (A4770) |
+| Serial | $01040016 (CPLD version 1.4.22) |
 | ROM vector offset | 512 ($200) |
+
+The serial number encodes the major version in bits 31–24, minor
+version in bits 23–16 and patch number in bits 15–0. The version
+above applies to builds from this source. When comparing a board
+with a file in `Binary/`, check the programmed version and record
+the JEDEC checksum. The Buster 9 builds share the same version.
 
 ## Clocks
 
 - **CLK_50M** -- 50 MHz oscillator input, used by SPI ROM and interrupt logic.
-- **CLK** (25 MHz) -- Generated internally by dividing CLK_50M by 2 (or external input when `53C770` is defined). Drives the NCR SCSI chip as BCLK and clocks most bus-cycle state machines.
+- **CLK** (25 MHz) -- Generated internally by dividing CLK_50M by 2. Drives the NCR SCSI chip as BCLK and clocks most bus-cycle state machines.
 - **C7M** (7.09 MHz) -- Zorro III arbitration clock from the backplane. Used exclusively by the DMA arbiter for bus request timing.
 
 ## Building

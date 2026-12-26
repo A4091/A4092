@@ -123,7 +123,7 @@ module A4092 (
 `endif
     localparam PLD_VER_MAJ = 8'd1;      // CPLD Version
     localparam PLD_VER_MIN = 8'd4;      // CPLD Revision
-    localparam PLD_VER_PATCH = 16'd21;  // CPLD Patch Level
+    localparam PLD_VER_PATCH = 16'd22;  // CPLD Patch Level
     localparam romvec = 16'd512;        // Romvector for Autoboot ROM 0 = Autoboot disabled
 
     wire slave_sig;

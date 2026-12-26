@@ -159,6 +159,8 @@ module tb_a4092_zorro3;
     // TEST SEQUENCE
     //==========================================================================
     reg [3:0] t0,n0,n1,n2,n3;
+    reg [31:0] serial;
+    integer i;
     reg [31:0] rd;
     initial begin
         repeat(4) @(negedge CLK_50M); IORST_n=1; CFGIN_n=0; repeat(6) @(negedge CLK_50M);
@@ -168,6 +170,15 @@ module tb_a4092_zorro3;
         ac_read(8'h10, n0); ac_read(8'h12, n1); ac_read(8'h14, n2); ac_read(8'h16, n3);
         $display("  mfg_id = %h", {~n0,~n1,~n2,~n3});
         chk({~n0,~n1,~n2,~n3}===16'hC0DE, "AC: mfg_id = C0DE");
+
+        // Eight inverted nibbles, most significant first.
+        for (i=0; i<8; i=i+1) begin
+            ac_read(8'h18+2*i, n0);
+            serial[31-4*i -: 4] = ~n0;
+        end
+        $display("  CPLD version %0d.%0d.%0d", serial[31:24], serial[23:16], serial[15:0]);
+        chk(serial==={dut.PLD_VER_MAJ, dut.PLD_VER_MIN, dut.PLD_VER_PATCH},
+            "AutoConfig serial encodes CPLD version");
 
         $display("=== AUTOCONFIG: assign base 0x40 (reg 0x44) ===");
         z3_write({8'hFF,15'h0,acsel(8'h44)}, 3'b010, 4'b0111, {8'h40,24'h0});
