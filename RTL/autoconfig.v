@@ -19,9 +19,9 @@ module autoconfig (
     input SENSEZ3,
     input CFGIN_n,
     output reg cfgout = 0,
-    output reg config_cycle = 0,
+    output config_cycle,
     output reg dtack = 0,
-    output reg card_cycle = 0,
+    output card_cycle,
     input [15:0] mfg_id,
     input [7:0] prod_id,
     input [31:0] serial,
@@ -32,23 +32,33 @@ module autoconfig (
     reg shutup_sig = 0;
     reg [31:24] card_addr = 8'hFF;
     wire [7:0] addr_sig;
-    wire cycle_end;
+    reg config_match = 0;
+    reg card_match = 0;
 
     assign addr_sig = {addrl[7:2], addrl[8], 1'b0};
-    assign cycle_end = (Z_FCS_n || !IORST_n || !BERR_n || FC[1] == FC[0] || CFGIN_n || !SENSEZ3);
 
-    // set card or config Cycle signal at addressmatch, hold until cycle ends
-    always @(posedge cycle_end, posedge clk) begin
-        if (cycle_end) begin
-            card_cycle <= 0;
-            config_cycle <= 0;
-        end else begin
-            if (configured_sig && addrh == card_addr) begin
-                card_cycle <= 1;
-            end else if (!configured_sig && !shutup_sig && addrh == 8'hFF) begin
-                config_cycle <= 1;
-            end
+    // TSLV allows 25 ns from /FCS to /SLAVE. Decode during address
+    // setup and close the latches at /FCS, independent of the 40 ns
+    // clock. A base write must not change the current selection.
+    always @(*) begin
+        if (!IORST_n || !BERR_n || !SENSEZ3 || CFGIN_n || FC[1] == FC[0]) begin
+            card_match = 0;
+            config_match = 0;
+        end else if (Z_FCS_n) begin
+            card_match = configured_sig && addrh == card_addr;
+            config_match = !configured_sig && !shutup_sig && addrh == 8'hFF;
         end
+    end
+
+    assign config_cycle = !Z_FCS_n && config_match;
+    assign card_cycle = !Z_FCS_n && card_match;
+
+    // Deselect immediately, including a bus error between clock edges.
+    always @(posedge clk or negedge config_cycle) begin
+        if (!config_cycle)
+            dtack <= 0;
+        else
+            dtack <= DOE && !DS3_n;
     end
 
     // Configure or Shutup Card
@@ -57,11 +67,8 @@ module autoconfig (
             configured_sig <= 0;
             shutup_sig <= 0;
             card_addr <= 8'hFF;
-            dtack <= 0;
         end else begin
-            dtack <= 0;
             if (config_cycle && DOE && !DS3_n) begin
-                dtack <= 1;
                 if (!READ) begin
                     card_addr <= DIN;
                     configured_sig <= addr_sig == 8'h44;
